@@ -9,6 +9,8 @@ import { suggestionsRouter } from './routes/suggestions.js';
 import { statsRouter, settingsRouter, ioRouter } from './routes/misc.js';
 import { MergeError } from './services/merge.js';
 import { securityHeaders } from './middleware/securityHeaders.js';
+import { authGate } from './middleware/authGate.js';
+import { blockTraversal } from './lib/staticGuard.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import { timeout } from './middleware/timeout.js';
 
@@ -47,6 +49,9 @@ export function createApp(db: Db, dataDir: string): Express {
 
   app.use(express.json({ limit: '1mb' }));
 
+  // Optional bearer-token gate (off unless WARDROBE_TOKEN is set); health stays open.
+  app.use('/api', authGate());
+
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   app.use('/api/photos', photosRouter(db, dataDir));
   app.use('/api/garments', garmentsRouter(db));
@@ -56,6 +61,26 @@ export function createApp(db: Db, dataDir: string): Express {
   app.use('/api/stats', statsRouter(db));
   app.use('/api/settings', settingsRouter(db));
   app.use('/api/io', ioRouter(db, dataDir));
+
+  // User images (crops + originals). Gated by the same opt-in token as /api,
+  // so enabling WARDROBE_TOKEN protects the photos too — not just metadata.
+  // blockTraversal and the nosniff setHeaders moved here with the mount; they
+  // were applied in server.ts before it relocated and must not be lost.
+  app.use(
+    '/data',
+    authGate(),
+    blockTraversal,
+    express.static(dataDir, {
+      index: false,
+      dotfiles: 'ignore',
+      fallthrough: false,
+      setHeaders: (res) => {
+        // Redundant with the global securityHeaders() middleware, kept as a
+        // belt-and-suspenders guarantee for served user files.
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    })
+  );
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) {

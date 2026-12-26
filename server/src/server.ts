@@ -4,7 +4,6 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
 import { createApp } from './app.js';
-import { blockTraversal } from './lib/staticGuard.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
@@ -12,25 +11,8 @@ const dataDir = process.env.WARDROBE_DATA ?? path.join(root, 'data');
 fs.mkdirSync(dataDir, { recursive: true });
 
 const db = openDb(path.join(dataDir, 'wardrobe.db'));
+// createApp serves the API and the (optionally token-gated) /data images.
 const app = createApp(db, dataDir);
-
-// user images (crops + originals)
-app.use(
-  '/data',
-  blockTraversal,
-  express.static(dataDir, {
-    index: false,
-    dotfiles: 'ignore',
-    fallthrough: false,
-    setHeaders: (res) => {
-      // Redundant with the global securityHeaders() middleware (which already
-      // sets this on every response); kept here as a belt-and-suspenders
-      // guarantee so served user files stay non-sniffable even if the static
-      // mount is ever relocated ahead of that middleware.
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    },
-  })
-);
 
 // built client, with SPA fallback
 const clientDist = path.join(root, 'client', 'dist');
