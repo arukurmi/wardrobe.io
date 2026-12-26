@@ -8,12 +8,19 @@ import { piecesRouter } from './routes/pieces.js';
 import { suggestionsRouter } from './routes/suggestions.js';
 import { statsRouter, settingsRouter, ioRouter } from './routes/misc.js';
 import { MergeError } from './services/merge.js';
+import { securityHeaders } from './middleware/securityHeaders.js';
 import { authGate } from './middleware/authGate.js';
+import { blockTraversal } from './lib/staticGuard.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import { timeout } from './middleware/timeout.js';
 
 export function createApp(db: Db, dataDir: string): Express {
   const app = express();
+  app.disable('x-powered-by');
+
+  // First in the chain so every response carries the headers — including the
+  // rate limiter's 429s and the timeout middleware's 503s.
+  app.use(securityHeaders());
 
   // Short, per-request id for tracing errors in logs without leaking internals.
   app.use((req: Request, _res: Response, next: NextFunction) => {
@@ -57,10 +64,22 @@ export function createApp(db: Db, dataDir: string): Express {
 
   // User images (crops + originals). Gated by the same opt-in token as /api,
   // so enabling WARDROBE_TOKEN protects the photos too — not just metadata.
+  // blockTraversal and the nosniff setHeaders moved here with the mount; they
+  // were applied in server.ts before it relocated and must not be lost.
   app.use(
     '/data',
     authGate(),
-    express.static(dataDir, { index: false, dotfiles: 'ignore', fallthrough: false })
+    blockTraversal,
+    express.static(dataDir, {
+      index: false,
+      dotfiles: 'ignore',
+      fallthrough: false,
+      setHeaders: (res) => {
+        // Redundant with the global securityHeaders() middleware, kept as a
+        // belt-and-suspenders guarantee for served user files.
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    })
   );
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
